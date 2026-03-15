@@ -222,6 +222,31 @@ class PromptTemplateResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
 
+# Integration Models
+class N8nConfig(BaseModel):
+    base_url: str
+    auth_type: Literal["basic", "api_key"] = "api_key"
+    token: str
+
+class SupabaseConfig(BaseModel):
+    url: str
+    service_key: str
+
+class StripeConfig(BaseModel):
+    secret_key: str
+
+class IntegrationsUpdate(BaseModel):
+    n8n: Optional[N8nConfig] = None
+    supabase: Optional[SupabaseConfig] = None
+    stripe: Optional[StripeConfig] = None
+
+class IntegrationTestRequest(BaseModel):
+    type: Literal["n8n", "supabase", "stripe"]
+
+class IntegrationTestResponse(BaseModel):
+    success: bool
+    message: str
+
 # ============================================================================
 # AUTHENTICATION HELPERS
 # ============================================================================
@@ -615,13 +640,46 @@ async def execute_ai_step(step: dict, context: dict, api_keys: dict, user_id: st
     except Exception as e:
         raise Exception(f"AI step failed: {str(e)}")
 
-async def execute_http_step(step: dict, context: dict) -> dict:
-    """Execute an HTTP request step"""
+async def execute_http_step(step: dict, context: dict, api_keys: dict = None) -> dict:
+    """Execute an HTTP request step with optional integration support"""
     config = step.get("config", {})
+    connection = config.get("connection", "custom")  # custom, n8n, supabase, stripe
     method = config.get("method", "GET").upper()
     url = config.get("url", "")
     headers = config.get("headers", {})
     body = config.get("body", {})
+    
+    # Apply connection-specific configurations
+    if api_keys and connection != "custom":
+        if connection == "n8n":
+            n8n_config = api_keys.get("n8n")
+            if n8n_config:
+                # Use n8n base URL if URL is relative
+                if url and not url.startswith("http"):
+                    url = f"{n8n_config['base_url']}{url}"
+                # Add n8n authentication
+                if n8n_config["auth_type"] == "api_key":
+                    headers["X-N8N-API-KEY"] = decrypt_value(n8n_config["token"])
+        
+        elif connection == "supabase":
+            supabase_config = api_keys.get("supabase")
+            if supabase_config:
+                # Use Supabase base URL if URL is relative
+                if url and not url.startswith("http"):
+                    url = f"{supabase_config['url']}/rest/v1{url}"
+                # Add Supabase authentication
+                service_key = decrypt_value(supabase_config["service_key"])
+                headers["apikey"] = service_key
+                headers["Authorization"] = f"Bearer {service_key}"
+        
+        elif connection == "stripe":
+            stripe_config = api_keys.get("stripe")
+            if stripe_config:
+                # Stripe API base URL
+                if url and not url.startswith("http"):
+                    url = f"https://api.stripe.com/v1{url}"
+                # Add Stripe authentication
+                headers["Authorization"] = f"Bearer {decrypt_value(stripe_config['secret_key'])}"
     
     # Replace variables in URL and body
     for key, value in context.items():
@@ -715,7 +773,7 @@ async def execute_workflow(workflow_id: str, user_id: str, run_id: str):
                 if step["type"] == "ai":
                     result = await execute_ai_step(step, context, api_keys, user_id)
                 elif step["type"] == "http":
-                    result = await execute_http_step(step, context)
+                    result = await execute_http_step(step, context, api_keys)
                 elif step["type"] == "log":
                     result = await execute_log_step(step, context)
                 elif step["type"] == "transform":
@@ -978,6 +1036,154 @@ async def update_preferences(prefs_data: PreferencesUpdate, current_user: dict =
     await log_activity(current_user["id"], "preferences_updated", "settings", settings["id"])
     
     return {"message": "Preferences updated successfully"}
+
+@api_router.put("/settings/integrations")
+async def update_integrations(integrations_data: IntegrationsUpdate, current_user: dict = Depends(get_current_user)):
+    """Update external integration configurations"""
+    settings = await db.settings.find_one({"user_id": current_user["id"]})
+    
+    if not settings:
+        raise HTTPException(status_code=404, detail="Settings not found")
+    
+    current_keys = settings.get("api_keys", {})
+    
+    # Update n8n configuration
+    if integrations_data.n8n:
+        current_keys["n8n"] = {
+            "base_url": integrations_data.n8n.base_url,
+            "auth_type": integrations_data.n8n.auth_type,
+            "token": encrypt_value(integrations_data.n8n.token)
+        }
+    
+    # Update Supabase configuration
+    if integrations_data.supabase:
+        current_keys["supabase"] = {
+            "url": integrations_data.supabase.url,
+            "service_key": encrypt_value(integrations_data.supabase.service_key)
+        }
+    
+    # Update Stripe configuration
+    if integrations_data.stripe:
+        current_keys["stripe"] = {
+            "secret_key": encrypt_value(integrations_data.stripe.secret_key)
+        }
+    
+    await db.settings.update_one(
+        {"user_id": current_user["id"]},
+        {"$set": {"api_keys": current_keys}}
+    )
+    
+    await log_activity(current_user["id"], "integrations_updated", "settings", settings["id"])
+    
+    return {"message": "Integrations updated successfully"}
+
+@api_router.post("/integrations/test", response_model=IntegrationTestResponse)
+async def test_integration(test_request: IntegrationTestRequest, current_user: dict = Depends(get_current_user)):
+    """Test an external integration connection"""
+    settings = await db.settings.find_one({"user_id": current_user["id"]})
+    
+    if not settings or not settings.get("api_keys"):
+        return IntegrationTestResponse(
+            success=False,
+            message="No integration configured"
+        )
+    
+    api_keys = settings.get("api_keys", {})
+    integration_type = test_request.type
+    
+    try:
+        if integration_type == "n8n":
+            n8n_config = api_keys.get("n8n")
+            if not n8n_config:
+                return IntegrationTestResponse(success=False, message="n8n not configured")
+            
+            # Test n8n connection by calling the health endpoint
+            async with httpx.AsyncClient() as client:
+                headers = {}
+                if n8n_config["auth_type"] == "api_key":
+                    headers["X-N8N-API-KEY"] = decrypt_value(n8n_config["token"])
+                
+                response = await client.get(
+                    f"{n8n_config['base_url']}/healthz",
+                    headers=headers,
+                    timeout=10.0
+                )
+                
+                if response.status_code == 200:
+                    return IntegrationTestResponse(
+                        success=True,
+                        message="n8n connection successful"
+                    )
+                else:
+                    return IntegrationTestResponse(
+                        success=False,
+                        message=f"n8n returned status {response.status_code}"
+                    )
+        
+        elif integration_type == "supabase":
+            supabase_config = api_keys.get("supabase")
+            if not supabase_config:
+                return IntegrationTestResponse(success=False, message="Supabase not configured")
+            
+            # Test Supabase by calling the REST API health endpoint
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    f"{supabase_config['url']}/rest/v1/",
+                    headers={
+                        "apikey": decrypt_value(supabase_config["service_key"]),
+                        "Authorization": f"Bearer {decrypt_value(supabase_config['service_key'])}"
+                    },
+                    timeout=10.0
+                )
+                
+                if response.status_code in [200, 404]:  # 404 is OK for root endpoint
+                    return IntegrationTestResponse(
+                        success=True,
+                        message="Supabase connection successful"
+                    )
+                else:
+                    return IntegrationTestResponse(
+                        success=False,
+                        message=f"Supabase returned status {response.status_code}"
+                    )
+        
+        elif integration_type == "stripe":
+            stripe_config = api_keys.get("stripe")
+            if not stripe_config:
+                return IntegrationTestResponse(success=False, message="Stripe not configured")
+            
+            # Test Stripe by calling the balance endpoint
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    "https://api.stripe.com/v1/balance",
+                    headers={
+                        "Authorization": f"Bearer {decrypt_value(stripe_config['secret_key'])}"
+                    },
+                    timeout=10.0
+                )
+                
+                if response.status_code == 200:
+                    return IntegrationTestResponse(
+                        success=True,
+                        message="Stripe connection successful"
+                    )
+                else:
+                    return IntegrationTestResponse(
+                        success=False,
+                        message=f"Stripe returned status {response.status_code}"
+                    )
+        
+        else:
+            return IntegrationTestResponse(
+                success=False,
+                message=f"Unknown integration type: {integration_type}"
+            )
+    
+    except Exception as e:
+        return IntegrationTestResponse(
+            success=False,
+            message=f"Connection failed: {str(e)}"
+        )
 
 # ============================================================================
 # PROMPT TEMPLATE ROUTES
