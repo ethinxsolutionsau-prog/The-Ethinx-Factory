@@ -601,9 +601,8 @@ async def execute_transform_step(step: dict, context: dict) -> dict:
     
     return {"output": result}
 
-async def execute_workflow(workflow_id: str, user_id: str):
+async def execute_workflow(workflow_id: str, user_id: str, run_id: str):
     """Execute a workflow asynchronously"""
-    run_id = str(uuid.uuid4())
     
     try:
         # Get workflow
@@ -615,20 +614,14 @@ async def execute_workflow(workflow_id: str, user_id: str):
         settings = await db.settings.find_one({"user_id": user_id})
         api_keys = settings.get("api_keys", {}) if settings else {}
         
-        # Create run document
-        run = {
-            "id": run_id,
-            "workflow_id": workflow_id,
-            "workflow_name": workflow["name"],
-            "user_id": user_id,
-            "status": "running",
-            "start_time": datetime.now(timezone.utc),
-            "end_time": None,
-            "duration": None,
-            "steps_log": [],
-            "error": None
-        }
-        await db.runs.insert_one(run)
+        # Update run to running status
+        await db.runs.update_one(
+            {"id": run_id},
+            {"$set": {
+                "status": "running",
+                "start_time": datetime.now(timezone.utc)
+            }}
+        )
         
         # Execute steps
         context = {}
@@ -709,8 +702,20 @@ async def execute_workflow(workflow_id: str, user_id: str):
             )
         
         # Mark run as successful
+        # Get the run to fetch start_time
+        run_doc = await db.runs.find_one({"id": run_id})
         end_time = datetime.now(timezone.utc)
-        duration = (end_time - run["start_time"]).total_seconds()
+        start_time = run_doc.get("start_time")
+        
+        # Handle timezone-aware/naive datetime conversion
+        if start_time:
+            if isinstance(start_time, str):
+                start_time = datetime.fromisoformat(start_time)
+            if start_time.tzinfo is None:
+                start_time = start_time.replace(tzinfo=timezone.utc)
+            duration = (end_time - start_time).total_seconds()
+        else:
+            duration = 0
         
         await db.runs.update_one(
             {"id": run_id},
@@ -781,7 +786,7 @@ async def create_run(run_data: RunCreate, current_user: dict = Depends(get_curre
                       {"workflow_id": workflow["id"]})
     
     # Execute workflow asynchronously
-    asyncio.create_task(execute_workflow(workflow["id"], current_user["id"]))
+    asyncio.create_task(execute_workflow(workflow["id"], current_user["id"], run_id))
     
     return RunResponse(**run)
 
@@ -900,78 +905,96 @@ async def update_preferences(prefs_data: PreferencesUpdate, current_user: dict =
 async def get_dashboard(current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
     
-    # Get workflow stats
-    workflows = await db.workflows.find({"user_id": user_id}).to_list(1000)
-    workflows_total = len(workflows)
-    workflows_active = len([w for w in workflows if w["status"] == "active"])
+    try:
+        # Get workflow stats
+        workflows = await db.workflows.find({"user_id": user_id}).to_list(1000)
+        workflows_total = len(workflows)
+        workflows_active = len([w for w in workflows if w.get("status") == "active"])
+        
+        # Get running workflows
+        running_runs = await db.runs.find({"user_id": user_id, "status": "running"}).to_list(100)
+        workflows_running = len(set(r["workflow_id"] for r in running_runs))
+        
+        # Get failed workflows (workflows with last run failed)
+        workflows_failed = len([w for w in workflows if w.get("last_run_status") == "failed"])
+        
+        # Get run stats
+        runs = await db.runs.find({"user_id": user_id}).to_list(1000)
+        runs_total = len(runs)
+        
+        # Runs today
+        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        runs_today = len([r for r in runs if r.get("start_time") and isinstance(r["start_time"], datetime) and r["start_time"] >= today_start])
+        
+        # Success rate
+        completed_runs = [r for r in runs if r.get("status") in ["success", "failed"]]
+        success_runs = len([r for r in completed_runs if r.get("status") == "success"])
+        runs_success_rate = (success_runs / len(completed_runs) * 100) if completed_runs else 0
+        
+        stats = DashboardStats(
+            workflows_total=workflows_total,
+            workflows_active=workflows_active,
+            workflows_running=workflows_running,
+            workflows_failed=workflows_failed,
+            runs_total=runs_total,
+            runs_today=runs_today,
+            runs_success_rate=round(runs_success_rate, 1)
+        )
+        
+        # Get recent runs
+        recent_runs = await db.runs.find(
+            {"user_id": user_id},
+            {"_id": 0}
+        ).sort("start_time", -1).limit(10).to_list(10)
+        
+        # Get recent activity  
+        recent_activity = await db.activity_logs.find(
+            {"user_id": user_id},
+            {"_id": 0}
+        ).sort("timestamp", -1).limit(20).to_list(20)
+        
+        # Get alerts (failed runs in last 24 hours)
+        day_ago = datetime.now(timezone.utc) - timedelta(days=1)
+        failed_runs = await db.runs.find({
+            "user_id": user_id,
+            "status": "failed",
+            "start_time": {"$gte": day_ago}
+        }).to_list(100)
+        
+        alerts = [
+            {
+                "type": "error",
+                "message": f"Workflow '{r['workflow_name']}' failed",
+                "timestamp": r.get("end_time", r.get("start_time")),
+                "entity_id": r["id"]
+            }
+            for r in failed_runs if r.get("start_time")
+        ]
+        
+        return DashboardResponse(
+            stats=stats,
+            recent_runs=[RunResponse(**r) for r in recent_runs],
+            recent_activity=[ActivityLogResponse(**a) for a in recent_activity],
+            alerts=alerts
+        )
+    except Exception as e:
+        logger.error(f"Dashboard error: {str(e)}")
+        # Return empty dashboard on error
+        return DashboardResponse(
+            stats=DashboardStats(
+                workflows_total=0,
+                workflows_active=0,
+                workflows_running=0,
+                workflows_failed=0,
+                runs_total=0,
+                runs_today=0,
+                runs_success_rate=0.0
+            ),
+            recent_runs=[],
+            recent_activity=[],
+            alerts=[]
+        )
     
-    # Get running workflows
-    running_runs = await db.runs.find({"user_id": user_id, "status": "running"}).to_list(100)
-    workflows_running = len(set(r["workflow_id"] for r in running_runs))
-    
-    # Get failed workflows (workflows with last run failed)
-    workflows_failed = len([w for w in workflows if w.get("last_run_status") == "failed"])
-    
-    # Get run stats
-    runs = await db.runs.find({"user_id": user_id}).to_list(1000)
-    runs_total = len(runs)
-    
-    # Runs today
-    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    runs_today = len([r for r in runs if r.get("start_time") and r["start_time"] >= today_start])
-    
-    # Success rate
-    completed_runs = [r for r in runs if r["status"] in ["success", "failed"]]
-    success_runs = len([r for r in completed_runs if r["status"] == "success"])
-    runs_success_rate = (success_runs / len(completed_runs) * 100) if completed_runs else 0
-    
-    stats = DashboardStats(
-        workflows_total=workflows_total,
-        workflows_active=workflows_active,
-        workflows_running=workflows_running,
-        workflows_failed=workflows_failed,
-        runs_total=runs_total,
-        runs_today=runs_today,
-        runs_success_rate=round(runs_success_rate, 1)
-    )
-    
-    # Get recent runs
-    recent_runs = await db.runs.find(
-        {"user_id": user_id},
-        {"_id": 0}
-    ).sort("start_time", -1).limit(10).to_list(10)
-    
-    # Get recent activity
-    recent_activity = await db.activity_logs.find(
-        {"user_id": user_id},
-        {"_id": 0}
-    ).sort("timestamp", -1).limit(20).to_list(20)
-    
-    # Get alerts (failed runs in last 24 hours)
-    day_ago = datetime.now(timezone.utc) - timedelta(days=1)
-    failed_runs = await db.runs.find({
-        "user_id": user_id,
-        "status": "failed",
-        "start_time": {"$gte": day_ago}
-    }).to_list(100)
-    
-    alerts = [
-        {
-            "type": "error",
-            "message": f"Workflow '{r['workflow_name']}' failed",
-            "timestamp": r.get("end_time", r.get("start_time")),
-            "entity_id": r["id"]
-        }
-        for r in failed_runs
-    ]
-    
-    return DashboardResponse(
-        stats=stats,
-        recent_runs=[RunResponse(**r) for r in recent_runs],
-        recent_activity=[ActivityLogResponse(**a) for a in recent_activity],
-        alerts=alerts
-    )
-
 # ============================================================================
 # HEALTH CHECK
 # ============================================================================
