@@ -8,6 +8,7 @@ import {
   Settings,
   LogOut,
   Activity,
+  FileText,
 } from 'lucide-react';
 
 const Layout = ({ children }) => {
@@ -24,6 +25,7 @@ const Layout = ({ children }) => {
     { name: 'Cockpit', href: '/cockpit', icon: LayoutDashboard },
     { name: 'Workflows', href: '/workflows', icon: Workflow },
     { name: 'Runs', href: '/runs', icon: Play },
+    { name: 'Prompt Vault', href: '/prompt-vault', icon: FileText },
     { name: 'Activity', href: '/activity', icon: Activity },
     { name: 'Settings', href: '/settings', icon: Settings },
   ];

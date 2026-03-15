@@ -190,6 +190,38 @@ class DashboardResponse(BaseModel):
     recent_activity: List[ActivityLogResponse]
     alerts: List[Dict[str, Any]]
 
+# Prompt Template Models
+class PromptVariable(BaseModel):
+    name: str
+    type: str = "string"  # string, number, boolean
+    required: bool = True
+    default: Optional[str] = None
+
+class PromptTemplateCreate(BaseModel):
+    name: str
+    category: str = "general"
+    description: str = ""
+    template: str
+    variables: List[PromptVariable] = Field(default_factory=list)
+
+class PromptTemplateUpdate(BaseModel):
+    name: Optional[str] = None
+    category: Optional[str] = None
+    description: Optional[str] = None
+    template: Optional[str] = None
+    variables: Optional[List[PromptVariable]] = None
+
+class PromptTemplateResponse(BaseModel):
+    id: str
+    user_id: str
+    name: str
+    category: str
+    description: str
+    template: str
+    variables: List[PromptVariable]
+    created_at: datetime
+    updated_at: datetime
+
 # ============================================================================
 # AUTHENTICATION HELPERS
 # ============================================================================
@@ -505,15 +537,52 @@ async def delete_workflow(workflow_id: str, current_user: dict = Depends(get_cur
 # WORKFLOW EXECUTION ENGINE
 # ============================================================================
 
-async def execute_ai_step(step: dict, context: dict, api_keys: dict) -> dict:
+async def execute_ai_step(step: dict, context: dict, api_keys: dict, user_id: str) -> dict:
     """Execute an AI step using OpenAI or other providers"""
     config = step.get("config", {})
-    prompt = config.get("prompt", "")
+    mode = config.get("mode", "raw")  # "template" or "raw"
     model = config.get("model", "gpt-4o")
     
-    # Replace variables in prompt
-    for key, value in context.items():
-        prompt = prompt.replace(f"{{{key}}}", str(value))
+    # Determine the prompt based on mode
+    if mode == "template":
+        # Load template from database
+        template_id = config.get("template_id")
+        if not template_id:
+            raise Exception("Template mode requires template_id")
+        
+        template = await db.prompt_templates.find_one({
+            "id": template_id,
+            "user_id": user_id
+        })
+        
+        if not template:
+            raise Exception(f"Prompt template {template_id} not found")
+        
+        # Get the template text
+        prompt = template["template"]
+        
+        # Get variables from config
+        template_variables = config.get("variables", {})
+        
+        # Validate required variables
+        for var in template.get("variables", []):
+            if var.get("required") and var["name"] not in template_variables:
+                raise Exception(f"Required variable '{var['name']}' not provided")
+        
+        # Replace template variables
+        for var_name, var_value in template_variables.items():
+            prompt = prompt.replace(f"{{{{{var_name}}}}}", str(var_value))
+        
+        # Also replace context variables
+        for key, value in context.items():
+            prompt = prompt.replace(f"{{{key}}}", str(value))
+    else:
+        # Raw mode - use prompt directly
+        prompt = config.get("prompt", "")
+        
+        # Replace variables in prompt
+        for key, value in context.items():
+            prompt = prompt.replace(f"{{{key}}}", str(value))
     
     # Get API key
     api_key = api_keys.get("openai_api_key")
@@ -540,7 +609,8 @@ async def execute_ai_step(step: dict, context: dict, api_keys: dict) -> dict:
             result = response.json()
             return {
                 "output": result["choices"][0]["message"]["content"],
-                "usage": result.get("usage", {})
+                "usage": result.get("usage", {}),
+                "prompt_used": prompt  # Include the final prompt for debugging
             }
     except Exception as e:
         raise Exception(f"AI step failed: {str(e)}")
@@ -643,7 +713,7 @@ async def execute_workflow(workflow_id: str, user_id: str, run_id: str):
             try:
                 # Execute step based on type
                 if step["type"] == "ai":
-                    result = await execute_ai_step(step, context, api_keys)
+                    result = await execute_ai_step(step, context, api_keys, user_id)
                 elif step["type"] == "http":
                     result = await execute_http_step(step, context)
                 elif step["type"] == "log":
@@ -666,8 +736,20 @@ async def execute_workflow(workflow_id: str, user_id: str, run_id: str):
                 step_log["end_time"] = datetime.now(timezone.utc)
                 
                 # Mark run as failed and stop execution
+                # Get the run to fetch start_time
+                run_doc = await db.runs.find_one({"id": run_id})
                 end_time = datetime.now(timezone.utc)
-                duration = (end_time - run["start_time"]).total_seconds()
+                start_time = run_doc.get("start_time")
+                
+                # Handle timezone-aware/naive datetime conversion
+                if start_time:
+                    if isinstance(start_time, str):
+                        start_time = datetime.fromisoformat(start_time)
+                    if start_time.tzinfo is None:
+                        start_time = start_time.replace(tzinfo=timezone.utc)
+                    duration = (end_time - start_time).total_seconds()
+                else:
+                    duration = 0
                 
                 await db.runs.update_one(
                     {"id": run_id},
@@ -896,6 +978,127 @@ async def update_preferences(prefs_data: PreferencesUpdate, current_user: dict =
     await log_activity(current_user["id"], "preferences_updated", "settings", settings["id"])
     
     return {"message": "Preferences updated successfully"}
+
+# ============================================================================
+# PROMPT TEMPLATE ROUTES
+# ============================================================================
+
+@api_router.get("/prompt-templates", response_model=List[PromptTemplateResponse])
+async def list_prompt_templates(current_user: dict = Depends(get_current_user)):
+    """List all prompt templates for the current user"""
+    templates = await db.prompt_templates.find(
+        {"user_id": current_user["id"]},
+        {"_id": 0}
+    ).sort("created_at", -1).to_list(1000)
+    
+    return [PromptTemplateResponse(**t) for t in templates]
+
+@api_router.post("/prompt-templates", response_model=PromptTemplateResponse)
+async def create_prompt_template(
+    template_data: PromptTemplateCreate,
+    current_user: dict = Depends(get_current_user)
+):
+    """Create a new prompt template"""
+    template = {
+        "id": str(uuid.uuid4()),
+        "user_id": current_user["id"],
+        "name": template_data.name,
+        "category": template_data.category,
+        "description": template_data.description,
+        "template": template_data.template,
+        "variables": [v.model_dump() for v in template_data.variables],
+        "created_at": datetime.now(timezone.utc),
+        "updated_at": datetime.now(timezone.utc)
+    }
+    
+    await db.prompt_templates.insert_one(template)
+    await log_activity(
+        current_user["id"],
+        "prompt_template_created",
+        "prompt_template",
+        template["id"],
+        {"template_name": template["name"]}
+    )
+    
+    return PromptTemplateResponse(**template)
+
+@api_router.get("/prompt-templates/{template_id}", response_model=PromptTemplateResponse)
+async def get_prompt_template(template_id: str, current_user: dict = Depends(get_current_user)):
+    """Get a specific prompt template"""
+    template = await db.prompt_templates.find_one(
+        {"id": template_id, "user_id": current_user["id"]},
+        {"_id": 0}
+    )
+    
+    if not template:
+        raise HTTPException(status_code=404, detail="Prompt template not found")
+    
+    return PromptTemplateResponse(**template)
+
+@api_router.put("/prompt-templates/{template_id}", response_model=PromptTemplateResponse)
+async def update_prompt_template(
+    template_id: str,
+    update_data: PromptTemplateUpdate,
+    current_user: dict = Depends(get_current_user)
+):
+    """Update a prompt template"""
+    template = await db.prompt_templates.find_one(
+        {"id": template_id, "user_id": current_user["id"]}
+    )
+    
+    if not template:
+        raise HTTPException(status_code=404, detail="Prompt template not found")
+    
+    update_fields = {"updated_at": datetime.now(timezone.utc)}
+    
+    if update_data.name is not None:
+        update_fields["name"] = update_data.name
+    if update_data.category is not None:
+        update_fields["category"] = update_data.category
+    if update_data.description is not None:
+        update_fields["description"] = update_data.description
+    if update_data.template is not None:
+        update_fields["template"] = update_data.template
+    if update_data.variables is not None:
+        update_fields["variables"] = [v.model_dump() for v in update_data.variables]
+    
+    await db.prompt_templates.update_one(
+        {"id": template_id},
+        {"$set": update_fields}
+    )
+    
+    await log_activity(
+        current_user["id"],
+        "prompt_template_updated",
+        "prompt_template",
+        template_id
+    )
+    
+    updated_template = await db.prompt_templates.find_one(
+        {"id": template_id},
+        {"_id": 0}
+    )
+    
+    return PromptTemplateResponse(**updated_template)
+
+@api_router.delete("/prompt-templates/{template_id}")
+async def delete_prompt_template(template_id: str, current_user: dict = Depends(get_current_user)):
+    """Delete a prompt template"""
+    result = await db.prompt_templates.delete_one(
+        {"id": template_id, "user_id": current_user["id"]}
+    )
+    
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Prompt template not found")
+    
+    await log_activity(
+        current_user["id"],
+        "prompt_template_deleted",
+        "prompt_template",
+        template_id
+    )
+    
+    return {"message": "Prompt template deleted successfully"}
 
 # ============================================================================
 # DASHBOARD ROUTES

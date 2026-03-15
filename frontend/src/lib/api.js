@@ -71,4 +71,12 @@ export const dashboardAPI = {
   get: () => api.get('/dashboard'),
 };
 
+export const promptTemplatesAPI = {
+  list: () => api.get('/prompt-templates'),
+  get: (id) => api.get(`/prompt-templates/${id}`),
+  create: (data) => api.post('/prompt-templates', data),
+  update: (id, data) => api.put(`/prompt-templates/${id}`, data),
+  delete: (id) => api.delete(`/prompt-templates/${id}`),
+};
+
 export default api;

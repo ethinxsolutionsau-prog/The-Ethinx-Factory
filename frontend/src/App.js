@@ -14,6 +14,7 @@ import Runs from '@/pages/Runs';
 import RunDetail from '@/pages/RunDetail';
 import Settings from '@/pages/Settings';
 import Activity from '@/pages/Activity';
+import PromptVault from '@/pages/PromptVault';
 
 function App() {
   return (
@@ -91,6 +92,16 @@ function App() {
               <ProtectedRoute>
                 <Layout>
                   <Activity />
+                </Layout>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/prompt-vault"
+            element={
+              <ProtectedRoute>
+                <Layout>
+                  <PromptVault />
                 </Layout>
               </ProtectedRoute>
             }

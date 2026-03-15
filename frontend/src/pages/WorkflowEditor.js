@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { workflowsAPI, runsAPI } from '@/lib/api';
+import { workflowsAPI, runsAPI, promptTemplatesAPI } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -42,11 +42,15 @@ const WorkflowEditor = () => {
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
+  
+  // Prompt templates
+  const [promptTemplates, setPromptTemplates] = useState([]);
 
   useEffect(() => {
     if (!isNew) {
       loadWorkflow();
     }
+    loadPromptTemplates();
   }, [id]);
 
   const loadWorkflow = async () => {
@@ -62,6 +66,15 @@ const WorkflowEditor = () => {
       setError('Failed to load workflow');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadPromptTemplates = async () => {
+    try {
+      const response = await promptTemplatesAPI.list();
+      setPromptTemplates(response.data);
+    } catch (err) {
+      console.error('Failed to load prompt templates', err);
     }
   };
 
@@ -145,19 +158,109 @@ const WorkflowEditor = () => {
   const renderStepConfig = (step) => {
     switch (step.type) {
       case 'ai':
+        const useTemplate = step.config.mode === 'template';
+        const selectedTemplate = promptTemplates.find(t => t.id === step.config.template_id);
+        
         return (
           <div className="space-y-3">
             <div>
-              <Label className="text-gray-300">Prompt</Label>
-              <Textarea
-                value={step.config.prompt || ''}
-                onChange={(e) =>
-                  updateStep(step.id, { config: { ...step.config, prompt: e.target.value } })
+              <Label className="text-gray-300">Prompt Mode</Label>
+              <Select
+                value={step.config.mode || 'raw'}
+                onValueChange={(value) =>
+                  updateStep(step.id, { 
+                    config: { 
+                      ...step.config, 
+                      mode: value,
+                      template_id: null,
+                      variables: {}
+                    } 
+                  })
                 }
-                className="mt-1 bg-gray-800 border-gray-700 text-gray-100 min-h-[100px]"
-                placeholder="Enter your prompt here. Use variables like step_0_output"
-              />
+              >
+                <SelectTrigger className="mt-1 bg-gray-800 border-gray-700 text-gray-100">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="bg-gray-800 border-gray-700">
+                  <SelectItem value="raw">Custom Prompt</SelectItem>
+                  <SelectItem value="template">Use Prompt Template</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
+
+            {useTemplate ? (
+              <>
+                <div>
+                  <Label className="text-gray-300">Select Template</Label>
+                  <Select
+                    value={step.config.template_id || ''}
+                    onValueChange={(value) =>
+                      updateStep(step.id, { 
+                        config: { 
+                          ...step.config, 
+                          template_id: value,
+                          variables: {}
+                        } 
+                      })
+                    }
+                  >
+                    <SelectTrigger className="mt-1 bg-gray-800 border-gray-700 text-gray-100">
+                      <SelectValue placeholder="Choose a template" />
+                    </SelectTrigger>
+                    <SelectContent className="bg-gray-800 border-gray-700">
+                      {promptTemplates.map((tmpl) => (
+                        <SelectItem key={tmpl.id} value={tmpl.id}>
+                          {tmpl.name} ({tmpl.category})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {selectedTemplate && selectedTemplate.variables.length > 0 && (
+                  <div className="space-y-2">
+                    <Label className="text-gray-300">Template Variables</Label>
+                    {selectedTemplate.variables.map((variable) => (
+                      <div key={variable.name}>
+                        <Label className="text-gray-400 text-xs">
+                          {variable.name} {variable.required && <span className="text-red-400">*</span>}
+                        </Label>
+                        <Input
+                          value={step.config.variables?.[variable.name] || ''}
+                          onChange={(e) =>
+                            updateStep(step.id, {
+                              config: {
+                                ...step.config,
+                                variables: {
+                                  ...(step.config.variables || {}),
+                                  [variable.name]: e.target.value
+                                }
+                              }
+                            })
+                          }
+                          className="mt-1 bg-gray-800 border-gray-700 text-gray-100 text-sm"
+                          placeholder={`Enter ${variable.name}`}
+                          required={variable.required}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div>
+                <Label className="text-gray-300">Prompt</Label>
+                <Textarea
+                  value={step.config.prompt || ''}
+                  onChange={(e) =>
+                    updateStep(step.id, { config: { ...step.config, prompt: e.target.value } })
+                  }
+                  className="mt-1 bg-gray-800 border-gray-700 text-gray-100 min-h-[100px]"
+                  placeholder="Enter your prompt here. Use variables like step_0_output"
+                />
+              </div>
+            )}
+            
             <div>
               <Label className="text-gray-300">Model</Label>
               <Input
