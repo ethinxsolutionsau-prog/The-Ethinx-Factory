@@ -156,7 +156,7 @@ class APIKeysUpdate(BaseModel):
 class SettingsResponse(BaseModel):
     id: str
     user_id: str
-    api_keys: Dict[str, str]  # Masked values
+    api_keys: Dict[str, Any]  # Masked values (can be nested dicts for integrations)
     preferences: Dict[str, Any]
 
 class PreferencesUpdate(BaseModel):
@@ -288,10 +288,32 @@ def encrypt_value(value: str) -> str:
 def decrypt_value(encrypted_value: str) -> str:
     return fernet.decrypt(encrypted_value.encode()).decode()
 
-def mask_api_key(key: str) -> str:
-    if len(key) <= 8:
-        return "****"
-    return key[:4] + "****" + key[-4:]
+# Sensitive keys that should be masked
+SENSITIVE_KEYS = {"token", "service_key", "secret_key", "api_key", "password", "key"}
+
+def mask_api_key(value, key_name=None):
+    """Recursively mask sensitive values in nested structures"""
+    if value is None:
+        return None
+
+    # Handle dictionaries recursively
+    if isinstance(value, dict):
+        return {k: mask_api_key(v, k) for k, v in value.items()}
+
+    # Handle lists recursively
+    if isinstance(value, list):
+        return [mask_api_key(v, key_name) for v in value]
+
+    # Mask string values if the key name is sensitive
+    if isinstance(value, str):
+        if key_name and key_name.lower() in SENSITIVE_KEYS:
+            if len(value) <= 8:
+                return "********"
+            return value[:4] + "****" + value[-4:]
+        return value
+
+    # Return other types as-is
+    return value
 
 # ============================================================================
 # ACTIVITY LOGGING
@@ -975,8 +997,8 @@ async def get_settings(current_user: dict = Depends(get_current_user)):
         }
         await db.settings.insert_one(settings)
     
-    # Mask API keys
-    masked_keys = {k: mask_api_key(v) for k, v in settings.get("api_keys", {}).items()}
+    # Recursively mask all sensitive API keys
+    masked_keys = mask_api_key(settings.get("api_keys", {}))
     
     return SettingsResponse(
         id=settings["id"],
