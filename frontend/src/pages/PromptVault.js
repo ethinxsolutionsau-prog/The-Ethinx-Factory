@@ -322,7 +322,7 @@ const PromptVault = () => {
                 <div className="space-y-2">
                   {variables.map((variable, index) => (
                     <div
-                      key={index}
+                      key={variable.name ? `var-${variable.name}-${index}` : `var-new-${index}`}
                       className="flex items-center space-x-2 p-3 bg-gray-800 rounded border border-gray-700"
                     >
                       <Input

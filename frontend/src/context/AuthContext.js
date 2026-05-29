@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import { authAPI } from '@/lib/api';
 
 const AuthContext = createContext(null);
@@ -32,9 +32,9 @@ export const AuthProvider = ({ children }) => {
     };
 
     initAuth();
-  }, []);
+  }, []); // Empty array is correct - only run on mount
 
-  const login = async (email, password) => {
+  const login = useCallback(async (email, password) => {
     const response = await authAPI.login({ email, password });
     const { access_token, user: userData } = response.data;
     localStorage.setItem('token', access_token);
@@ -42,9 +42,9 @@ export const AuthProvider = ({ children }) => {
     setToken(access_token);
     setUser(userData);
     return userData;
-  };
+  }, []);
 
-  const register = async (email, password, name) => {
+  const register = useCallback(async (email, password, name) => {
     const response = await authAPI.register({ email, password, name });
     const { access_token, user: userData } = response.data;
     localStorage.setItem('token', access_token);
@@ -52,17 +52,22 @@ export const AuthProvider = ({ children }) => {
     setToken(access_token);
     setUser(userData);
     return userData;
-  };
+  }, []);
 
-  const logout = () => {
+  const logout = useCallback(() => {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     setToken(null);
     setUser(null);
-  };
+  }, []);
+
+  const value = useMemo(
+    () => ({ user, token, loading, login, register, logout }),
+    [user, token, loading, login, register, logout]
+  );
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, register, logout }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );

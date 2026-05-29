@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { workflowsAPI } from '@/lib/api';
 import { Button } from '@/components/ui/button';
@@ -29,11 +29,7 @@ const Workflows = () => {
   const [error, setError] = useState('');
   const navigate = useNavigate();
 
-  useEffect(() => {
-    loadWorkflows();
-  }, []);
-
-  const loadWorkflows = async () => {
+  const loadWorkflows = useCallback(async () => {
     try {
       const response = await workflowsAPI.list();
       setWorkflows(response.data);
@@ -44,7 +40,11 @@ const Workflows = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    loadWorkflows();
+  }, [loadWorkflows]);
 
   const handleDelete = async (id, name) => {
     if (!window.confirm(`Are you sure you want to delete "${name}"?`)) return;
@@ -202,9 +202,9 @@ const Workflows = () => {
                     </div>
                     {workflow.tags?.length > 0 && (
                       <div className="flex items-center space-x-2">
-                        {workflow.tags.slice(0, 3).map((tag, idx) => (
+                        {workflow.tags.slice(0, 3).map((tag) => (
                           <Badge
-                            key={idx}
+                            key={`${workflow.id}-${tag}`}
                             variant="outline"
                             className="text-xs bg-gray-800 border-gray-700 text-gray-400"
                           >

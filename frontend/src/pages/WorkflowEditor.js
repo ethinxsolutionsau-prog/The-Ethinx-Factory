@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { workflowsAPI, runsAPI, promptTemplatesAPI } from '@/lib/api';
 import { Button } from '@/components/ui/button';
@@ -46,14 +46,7 @@ const WorkflowEditor = () => {
   // Prompt templates
   const [promptTemplates, setPromptTemplates] = useState([]);
 
-  useEffect(() => {
-    if (!isNew) {
-      loadWorkflow();
-    }
-    loadPromptTemplates();
-  }, [id]);
-
-  const loadWorkflow = async () => {
+  const loadWorkflow = useCallback(async () => {
     try {
       const response = await workflowsAPI.get(id);
       const workflow = response.data;
@@ -67,16 +60,23 @@ const WorkflowEditor = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [id]);
 
-  const loadPromptTemplates = async () => {
+  const loadPromptTemplates = useCallback(async () => {
     try {
       const response = await promptTemplatesAPI.list();
       setPromptTemplates(response.data);
     } catch (err) {
       console.error('Failed to load prompt templates', err);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!isNew) {
+      loadWorkflow();
+    }
+    loadPromptTemplates();
+  }, [isNew, loadWorkflow, loadPromptTemplates]);
 
   const handleSave = async () => {
     if (!name.trim()) {
@@ -329,7 +329,8 @@ const WorkflowEditor = () => {
                     const headers = JSON.parse(e.target.value);
                     updateStep(step.id, { config: { ...step.config, headers } });
                   } catch (err) {
-                    // Invalid JSON, don't update
+                    // Invalid JSON, don't update - user is still typing
+                    console.debug('Invalid JSON in headers:', err.message);
                   }
                 }}
                 className="mt-1 bg-gray-800 border-gray-700 text-gray-100 font-mono text-xs"
@@ -345,7 +346,8 @@ const WorkflowEditor = () => {
                     const body = JSON.parse(e.target.value);
                     updateStep(step.id, { config: { ...step.config, body } });
                   } catch (err) {
-                    // Invalid JSON, don't update
+                    // Invalid JSON, don't update - user is still typing
+                    console.debug('Invalid JSON in body:', err.message);
                   }
                 }}
                 className="mt-1 bg-gray-800 border-gray-700 text-gray-100 font-mono text-xs"

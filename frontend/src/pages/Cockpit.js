@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { dashboardAPI } from '@/lib/api';
 import { Button } from '@/components/ui/button';
@@ -23,13 +23,7 @@ const Cockpit = () => {
   const [error, setError] = useState('');
   const navigate = useNavigate();
 
-  useEffect(() => {
-    loadDashboard();
-    const interval = setInterval(loadDashboard, 10000); // Refresh every 10 seconds
-    return () => clearInterval(interval);
-  }, []);
-
-  const loadDashboard = async () => {
+  const loadDashboard = useCallback(async () => {
     try {
       const response = await dashboardAPI.get();
       setData(response.data);
@@ -40,7 +34,13 @@ const Cockpit = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    loadDashboard();
+    const interval = setInterval(loadDashboard, 10000); // Refresh every 10 seconds
+    return () => clearInterval(interval);
+  }, [loadDashboard]);
 
   const getStatusColor = (status) => {
     switch (status) {
@@ -228,11 +228,11 @@ const Cockpit = () => {
               {/* Alerts */}
               {data?.alerts?.length > 0 && (
                 <div className="space-y-2" data-testid="alerts-list">
-                  {data.alerts.slice(0, 5).map((alert, idx) => (
+                  {data.alerts.slice(0, 5).map((alert) => (
                     <div
-                      key={idx}
+                      key={alert.entity_id || `alert-${alert.timestamp}`}
                       className="flex items-start space-x-3 p-3 bg-red-500/10 border border-red-500/30 rounded-lg"
-                      data-testid={`alert-item-${idx}`}
+                      data-testid={`alert-item-${alert.entity_id}`}
                     >
                       <AlertCircle className="w-5 h-5 text-red-400 mt-0.5" />
                       <div className="flex-1">
