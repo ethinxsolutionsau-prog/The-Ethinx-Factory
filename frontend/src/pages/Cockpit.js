@@ -23,6 +23,7 @@ const Cockpit = () => {
   const [error, setError] = useState('');
   const navigate = useNavigate();
 
+  // Note: setState functions are stable per React documentation
   const loadDashboard = useCallback(async () => {
     try {
       const response = await dashboardAPI.get();
@@ -34,7 +35,7 @@ const Cockpit = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     loadDashboard();

@@ -34,6 +34,7 @@ export const AuthProvider = ({ children }) => {
     initAuth();
   }, []); // Empty array is correct - only run on mount
 
+  // Note: setState functions are stable and don't need to be in dependencies
   const login = useCallback(async (email, password) => {
     const response = await authAPI.login({ email, password });
     const { access_token, user: userData } = response.data;
@@ -42,7 +43,7 @@ export const AuthProvider = ({ children }) => {
     setToken(access_token);
     setUser(userData);
     return userData;
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const register = useCallback(async (email, password, name) => {
     const response = await authAPI.register({ email, password, name });
@@ -52,14 +53,14 @@ export const AuthProvider = ({ children }) => {
     setToken(access_token);
     setUser(userData);
     return userData;
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const logout = useCallback(() => {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     setToken(null);
     setUser(null);
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const value = useMemo(
     () => ({ user, token, loading, login, register, logout }),

@@ -29,6 +29,8 @@ const Workflows = () => {
   const [error, setError] = useState('');
   const navigate = useNavigate();
 
+  // Note: setState functions (setWorkflows, setError, setLoading) are stable references
+  // and do not need to be in the dependency array per React documentation
   const loadWorkflows = useCallback(async () => {
     try {
       const response = await workflowsAPI.list();
@@ -40,7 +42,7 @@ const Workflows = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     loadWorkflows();

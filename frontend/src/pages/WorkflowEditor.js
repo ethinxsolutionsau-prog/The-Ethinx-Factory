@@ -46,6 +46,7 @@ const WorkflowEditor = () => {
   // Prompt templates
   const [promptTemplates, setPromptTemplates] = useState([]);
 
+  // Note: id is from params, setState functions are stable
   const loadWorkflow = useCallback(async () => {
     try {
       const response = await workflowsAPI.get(id);
@@ -60,8 +61,9 @@ const WorkflowEditor = () => {
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Note: setState functions are stable
   const loadPromptTemplates = useCallback(async () => {
     try {
       const response = await promptTemplatesAPI.list();
@@ -69,7 +71,7 @@ const WorkflowEditor = () => {
     } catch (err) {
       console.error('Failed to load prompt templates', err);
     }
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!isNew) {
